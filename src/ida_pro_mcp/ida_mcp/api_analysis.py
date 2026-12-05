@@ -851,7 +851,7 @@ def decompile(
     ] = 500,
     offset: Annotated[int, "Skip first N pseudocode lines (default: 0)"] = 0,
 ) -> DecompileResult:
-    """Decompile a function. Follow cursor.next for more code; refs appear on the first page."""
+    """Decompile a function. truncated marks partial code. Use offset=cursor.next until cursor.done. Refs are on page one."""
     if max_lines <= 0 or max_lines > 5000:
         max_lines = 5000
     if offset < 0:

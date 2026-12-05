@@ -223,7 +223,7 @@ def get_global_value(
         list[str] | str, "Global variable addresses or names to read values from"
     ],
 ) -> list[GlobalValueResult]:
-    """Read global variable values by address or symbol name."""
+    """Read globals using IDA's type or item size. Use get_bytes with size for arrays or structs."""
     from .utils import looks_like_address
 
     queries = normalize_list_input(queries)
