@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from .rpc import MCP_SERVER, invalidate_output_cache
+from .rpc import MCP_SERVER, invalidate_output_read_cache
 from .sync import idasync
 
 
@@ -196,7 +196,7 @@ def _install_idb_hook() -> None:
             return 0
 
         def closebase(self, *args):
-            invalidate_output_cache()
+            invalidate_output_read_cache()
             b = backend_ref.get("idb_backend")
             if b is not None:
                 try:

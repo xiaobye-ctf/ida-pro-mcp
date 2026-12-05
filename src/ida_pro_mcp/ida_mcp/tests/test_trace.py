@@ -88,7 +88,8 @@ def test_trace_idb_output_read_stores_only_paging_metadata():
     serialized = '{"code": "synthetic result"}'
     _reset_trace()
     try:
-        with patch.object(rpc, "_output_cache", {"cached": serialized}):
+        with patch.object(rpc, "_output_cache", {}):
+            rpc._cache_output(rpc._output_cache_generation, "cached", serialized)
             result = _call_through_registry("output_read", {"output_id": "cached"})
             assert not result["isError"]
             page = result["structuredContent"]
@@ -109,7 +110,7 @@ def test_trace_idb_output_read_stores_only_paging_metadata():
 
 @test()
 def test_trace_idb_close_expires_cached_and_in_flight_results():
-    """A database closure expires its cached output, including an in-flight response."""
+    """Database closure expires MCP reads while existing HTTP downloads stay cached."""
     _reset_trace()
     try:
         hook = trace._state["idb_hook"]
@@ -119,7 +120,11 @@ def test_trace_idb_close_expires_cached_and_in_flight_results():
             hook.closebase()
             return {"code": "x" * 60_000}
 
-        with patch.object(rpc, "_output_cache", {"cached": '{"code": "previous"}'}):
+        with (
+            patch.object(rpc, "_output_cache", {}),
+            patch.object(rpc, "_output_cache_generation", object()),
+        ):
+            rpc._cache_output(rpc._output_cache_generation, "cached", '{"code": "previous"}')
             with patch.dict(MCP_SERVER.tools.methods, {"closing_tool": closing_tool}):
                 result = _call_through_registry("closing_tool")
             output_id = result["_meta"]["ida_mcp"]["output_id"]
@@ -127,6 +132,8 @@ def test_trace_idb_close_expires_cached_and_in_flight_results():
                 page = _call_through_registry("output_read", {"output_id": expired})
                 assert page["isError"]
                 assert "not found or expired" in page["content"][0]["text"]
+            assert rpc.get_cached_output("cached") == {"code": "previous"}
+            assert rpc.get_cached_output(output_id) == {"code": "x" * 60_000}
     finally:
         _teardown_trace()
 

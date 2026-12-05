@@ -851,7 +851,7 @@ def decompile(
     ] = 500,
     offset: Annotated[int, "Skip first N pseudocode lines (default: 0)"] = 0,
 ) -> DecompileResult:
-    """Decompile one page. Use offset=cursor.next for more pseudocode. Refs appear on the first page."""
+    """Decompile a function. Follow cursor.next for more code; refs appear on the first page."""
     if max_lines <= 0 or max_lines > 5000:
         max_lines = 5000
     if offset < 0:
@@ -879,12 +879,12 @@ def decompile(
         )
         result: DecompileResult = {
             "addr": addr,
-            "cursor": {"next": next_offset} if more else {"done": True},
             **({"continuation": continuation} if more else {}),
             "code": page,
             "line_count": line_count,
             "total_lines": total_lines,
             "truncated": offset > 0 or more,
+            "cursor": {"next": next_offset} if more else {"done": True},
         }
 
         # Refs only on the first page to keep later pages under the RPC size envelope.

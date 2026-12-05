@@ -24,8 +24,9 @@ OUTPUT_CACHE_MAX_SIZE = 100
 # structuredContent and four in the nested content text. At 4,000 characters
 # the combined tool response has room for its fields below the output limit.
 OUTPUT_READ_MAX_CHARS = 4000
-_output_cache: dict[str, str] = {}
+_output_cache: dict[str, tuple[object, str]] = {}
 _output_cache_lock = Lock()
+_output_cache_generation = object()
 _DOWNLOAD_BASE_URL_DEFAULT = "http://127.0.0.1:13337"
 
 
@@ -130,9 +131,15 @@ def _build_download_meta(output_id: str, total_chars: int) -> dict:
     }
 
 
-def _get_cached_output_json(output_id: str) -> str | None:
+def _get_cached_output_json(output_id: str, *, current_database: bool = False) -> str | None:
     with _output_cache_lock:
-        return _output_cache.get(output_id)
+        cached = _output_cache.get(output_id)
+        if cached is None:
+            return None
+        generation, serialized = cached
+        if current_database and generation is not _output_cache_generation:
+            return None
+        return serialized
 
 
 def get_cached_output(output_id: str) -> Optional[Any]:
@@ -140,26 +147,22 @@ def get_cached_output(output_id: str) -> Optional[Any]:
     return json.loads(serialized) if serialized is not None else None
 
 
-def invalidate_output_cache() -> None:
-    """Expire cached results when the current database closes."""
-    global _output_cache
+def invalidate_output_read_cache() -> None:
+    """Expire paged reads when the current database closes."""
+    global _output_cache_generation
     with _output_cache_lock:
-        _output_cache.clear()
-        _output_cache = {}
+        _output_cache_generation = object()
 
 
-def _cache_output(cache: dict[str, str], output_id: str, serialized: str) -> None:
+def _cache_output(generation: object, output_id: str, serialized: str) -> None:
     with _output_cache_lock:
-        # A result can finish after the database that produced it closes.
-        if cache is not _output_cache:
-            return
-        if len(cache) >= OUTPUT_CACHE_MAX_SIZE:
-            oldest_key = next(iter(cache))
-            del cache[oldest_key]
-        cache[output_id] = serialized
+        if len(_output_cache) >= OUTPUT_CACHE_MAX_SIZE:
+            oldest_key = next(iter(_output_cache))
+            del _output_cache[oldest_key]
+        _output_cache[output_id] = (generation, serialized)
 
 
-def _limit_output_response(server: McpServer, cache: dict[str, str], response: dict) -> dict:
+def _limit_output_response(server: McpServer, generation: object, response: dict) -> dict:
     if response.get("isError"):
         return response
 
@@ -172,7 +175,7 @@ def _limit_output_response(server: McpServer, cache: dict[str, str], response: d
         return response
 
     output_id = _generate_output_id()
-    _cache_output(cache, output_id, serialized)
+    _cache_output(generation, output_id, serialized)
 
     preview = _truncate_value(structured)
     download_meta = _build_download_meta(output_id, len(serialized))
@@ -201,9 +204,10 @@ def _install_tools_call_patch(server: McpServer) -> None:
     def patched(
         name: str, arguments: Optional[dict] = None, _meta: Optional[dict] = None
     ) -> dict:
-        cache = _output_cache
+        # A call may return after the database that produced its result closes.
+        generation = _output_cache_generation
         response = original(name, arguments, _meta)
-        return _limit_output_response(server, cache, response)
+        return _limit_output_response(server, generation, response)
 
     server.registry.methods["tools/call"] = patched
 
@@ -269,7 +273,7 @@ def output_read(
     if type(count) is not int or count <= 0:
         raise McpToolError("count must be a positive integer")
 
-    serialized = _get_cached_output_json(output_id)
+    serialized = _get_cached_output_json(output_id, current_database=True)
     if serialized is None:
         raise McpToolError("Cached output not found or expired")
 

@@ -224,7 +224,7 @@ _Note_: The `idalib` feature was contributed by [Willi Ballenthin](https://githu
 - `prefer_gui`: adopt a running GUI for the file; otherwise spawn an idalib worker.
 - `force_gui`: adopt a running GUI for the file; otherwise launch a new IDA GUI process.
 
-Calls routed to a database require an explicit `database` argument. Use the session ID of the database you want to operate on.
+Every tool call must carry an explicit `database` argument. There is no implicit "current database" — callers name the session they want to operate on.
 
 ```sh
 uv run idalib-mcp --stdio --max-workers 4
@@ -248,7 +248,7 @@ When a forwarded tool response is truncated, its metadata includes `_meta.ida_mc
 
 Each page has `output_id`, `text`, `offset`, `next_offset`, `total_chars`, and `done`. Offsets count characters in the serialized JSON. `count` defaults to 4,000 and larger values are capped at 4,000. Read only what you need. To recover the full JSON, pass `next_offset` as `offset` until `done` is true, then join the `text` fields and parse the result.
 
-Output IDs belong to the producing worker's cache. A read can be retried with the same database, output ID, and offset. Invalid inputs and unavailable output IDs return tool errors. Cache entries expire on eviction or database closure. Use updated workers for MCP pagination after an upgrade.
+Output IDs belong to the producing worker's cache. A read can be retried with the same database, output ID, and offset. Invalid inputs and unavailable output IDs return tool errors. Paged reads expire on cache eviction or database closure. Use updated workers for MCP pagination after an upgrade.
 
 `decompile` uses its own line pagination. To read more pseudocode, call it again with the same `database` and `addr`, and use `cursor.next` as `offset`.
 
@@ -303,7 +303,7 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 - `list_funcs(queries)`: List functions (paginated, filtered).
 - `list_globals(queries)`: List global variables (paginated, filtered).
 - `imports(offset, count)`: List all imported symbols with module names (paginated).
-- `decompile(addr, include_addresses=True, max_lines=500, offset=0)` reads one page of pseudocode. Use `cursor.next` as `offset` when you need more.
+- `decompile(addr)`: Decompile function at the given address.
 - `disasm(addr)`: Disassemble function with full details (arguments, stack frame, etc).
 - `xrefs_to(addrs)`: Get all cross-references to address(es).
 - `xrefs_to_field(queries)`: Get cross-references to specific struct field(s).
@@ -421,8 +421,6 @@ http://127.0.0.1:13337/mcp?ext=dbg
 Adding new features is a super easy and streamlined process. All you have to do is add a new `@tool` function to the modular API files in `src/ida_pro_mcp/ida_mcp/api_*.py` and your function will be available in the MCP server without any additional boilerplate! Below is a video where I add the `get_metadata` function in less than 2 minutes (including testing):
 
 https://github.com/user-attachments/assets/951de823-88ea-4235-adcb-9257e316ae64
-
-Use the maintained IDA fixtures and the existing transport tests for regressions. [Test framework guide](devdocs/test-framework.md)
 
 To test the MCP server itself:
 

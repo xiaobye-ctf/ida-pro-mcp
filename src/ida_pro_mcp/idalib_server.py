@@ -58,10 +58,9 @@ class IdalibListResult(TypedDict, total=False):
 
 logger = logging.getLogger(__name__)
 
-PROFILE_PROTECTED_TOOLS = {
+IDB_MANAGEMENT_TOOLS = {
     "idb_open",
     "idb_list",
-    "output_read",
 }
 
 
@@ -214,7 +213,7 @@ def main():
         metavar="PATH",
         help=(
             "Restrict exposed tools to those listed in a profile file "
-            "(one name per line, # for comments). Database management and "
+            "(one name per line, # for comments). idb_* management tools and "
             "output_read are always kept."
         ),
     )
@@ -298,10 +297,11 @@ def main():
             whitelist = load_profile(args.profile)
         except (OSError, UnicodeDecodeError) as e:
             raise SystemExit(f"Failed to read profile '{args.profile}': {e}")
+        protected = IDB_MANAGEMENT_TOOLS | {"output_read"}
         kept, unknown = apply_profile(
             MCP_SERVER.tools.methods,
             whitelist,
-            protected=PROFILE_PROTECTED_TOOLS,
+            protected=protected,
         )
         if unknown:
             logger.warning(
@@ -310,7 +310,7 @@ def main():
         logger.info(
             "Profile applied: %d whitelisted + %d protected tool(s) active",
             len(kept),
-            len(PROFILE_PROTECTED_TOOLS),
+            len(protected),
         )
 
     from ida_pro_mcp.ida_mcp import trace
