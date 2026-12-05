@@ -299,6 +299,103 @@ def test_inject_database_arg_is_idempotent_in_required_list():
     assert required.count("database") == 1
 
 
+@pytest.mark.parametrize("supports_output_read", [True, False])
+def test_truncated_worker_result_advertises_available_recovery(
+    tmp_path, monkeypatch, supports_output_read
+):
+    sample = tmp_path / "sample.bin"
+    sample.touch()
+    sup = _FakeSupervisor()
+    session = sup.open_session(str(sample), session_id="sample")
+    monkeypatch.setattr(supmod, "supervisor", sup)
+    download_url = "http://localhost/output/cached.json"
+    download_hint = f"Output truncated. Run curl {download_url}"
+    preview = {"code": "preview"}
+
+    def worker_rpc(worker, payload, *, timeout=None):
+        assert worker is session
+        assert payload["params"]["arguments"] == {"addr": "0x1000"}
+        return {
+            "jsonrpc": "2.0",
+            "id": payload["id"],
+            "result": {
+                "structuredContent": preview,
+                "content": [
+                    {"type": "text", "text": '{"code":"preview"}'},
+                    {"type": "text", "text": download_hint},
+                ],
+                "isError": False,
+                "_meta": {
+                    "ida_mcp": {
+                        "output_truncated": True,
+                        "output_id": "cached",
+                        "total_chars": 60_000,
+                        "download_url": download_url,
+                        "download_hint": download_hint,
+                        **({"output_read_available": True} if supports_output_read else {}),
+                    }
+                },
+            },
+        }
+
+    monkeypatch.setattr(sup, "_worker_rpc", worker_rpc)
+    response = supmod._handle_tools_call(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "decompile",
+                "arguments": {"addr": "0x1000", "database": session.session_id},
+            },
+        }
+    )
+    result = response["result"]
+    assert result["structuredContent"] == preview
+    assert result["content"][0]["text"] == '{"code":"preview"}'
+    meta = result["_meta"]["ida_mcp"]
+    assert meta["output_id"] == "cached"
+    assert meta["total_chars"] == 60_000
+    if not supports_output_read:
+        assert meta["download_url"] == download_url
+        assert result["content"][1]["text"] == download_hint
+        return
+    assert "download_url" not in meta
+    assert "download_hint" not in meta
+    hint = result["content"][1]["text"]
+    assert hint == meta["read_hint"]
+    assert "output_read" in hint and "same database" in hint
+    assert "offset=0" in hint and "next_offset" in hint and "done=true" in hint
+    assert download_url not in hint
+
+
+def test_output_read_schema_is_available_with_an_adopted_legacy_worker(monkeypatch):
+    sup = _FakeSupervisor()
+    legacy = sup._spawn_worker()
+    legacy.owned = False
+    sup.sessions["legacy"] = legacy
+
+    def worker_rpc(worker, payload, *, timeout=None):
+        tools = []
+        if worker is not legacy:
+            tools.append(
+                {
+                    "name": "output_read",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"output_id": {"type": "string"}},
+                        "required": ["output_id"],
+                    },
+                }
+            )
+        return {"jsonrpc": "2.0", "id": payload["id"], "result": {"tools": tools}}
+
+    monkeypatch.setattr(sup, "_worker_rpc", worker_rpc)
+    tools = sup.worker_tools()
+    assert [tool["name"] for tool in tools] == ["output_read"]
+    assert set(tools[0]["inputSchema"]["required"]) == {"database", "output_id"}
+
+
 def test_handle_tools_call_errors_when_database_missing():
     old_supervisor = supmod.supervisor
     supmod.supervisor = _FakeSupervisor()

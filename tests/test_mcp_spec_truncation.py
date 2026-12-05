@@ -133,6 +133,108 @@ class TruncationInvariantTests(unittest.TestCase):
         )
 
 
+class CachedOutputReadTests(unittest.TestCase):
+    def setUp(self):
+        self.rpc = load_ida_rpc_module()
+        self.enterContext(mock.patch.object(self.rpc, "_output_cache", {}))
+        self.srv = _fresh_truncated_server()
+        self.data = {"code": "\\" * 26_000 + '\n"\u0000\U0001f680'}
+        self.calls = 0
+
+        @self.srv.tool
+        def large_output() -> dict:
+            self.calls += 1
+            return self.data
+
+        self.assertIn("output_read", self.rpc.MCP_SERVER.tools.methods)
+        self.srv.tool(self.rpc.MCP_SERVER.tools.methods["output_read"])
+
+    def _cache_large_output(self):
+        result = call_rpc(self.srv, "tools/call", name="large_output")
+        return result["_meta"]["ida_mcp"]
+
+    def _read_page(self, output_id, **arguments):
+        return call_rpc(
+            self.srv,
+            "tools/call",
+            name="output_read",
+            arguments={"output_id": output_id, **arguments},
+        )
+
+    def test_escaped_pages_reassemble_the_cached_snapshot(self):
+        expected = json.dumps(self.data)
+        meta = self._cache_large_output()
+        self.data["code"] = "changed after caching"
+        self.assertEqual(meta["total_chars"], len(expected))
+        self.assertTrue(meta["output_read_available"])
+
+        offset = 0
+        parts = []
+        with McpHttpTestServer(self.srv) as harness:
+            while offset < len(expected):
+                status, headers, response = harness.post_jsonrpc(
+                    "tools/call",
+                    {
+                        "name": "output_read",
+                        "arguments": {
+                            "output_id": meta["output_id"],
+                            "offset": offset,
+                            "count": 100_000,
+                        },
+                    },
+                )
+                self.assertEqual(status, 200)
+                self.assertLess(int(headers["Content-Length"]), 50_000)
+                result = response["result"]
+                self.assertFalse(result["isError"])
+                page = result["structuredContent"]
+                self.assertEqual(page["output_id"], meta["output_id"])
+                self.assertEqual(page["offset"], offset)
+                self.assertEqual(page["total_chars"], len(expected))
+                self.assertEqual(len(page["text"]), min(4000, len(expected) - offset))
+                self.assertEqual(page["next_offset"], offset + len(page["text"]))
+                parts.append(page["text"])
+                offset = page["next_offset"]
+                self.assertEqual(page["done"], offset == len(expected))
+
+        self.assertEqual("".join(parts), expected)
+        self.assertEqual(self.rpc.get_cached_output(meta["output_id"]), json.loads(expected))
+        self.assertEqual(self.calls, 1)
+
+    def test_output_read_validates_offsets_and_counts(self):
+        meta = self._cache_large_output()
+        output_id = meta["output_id"]
+        total = meta["total_chars"]
+        for arguments, field in [
+            ({"offset": -1}, "offset"),
+            ({"offset": total + 1}, "offset"),
+            ({"offset": True}, "offset"),
+            ({"count": 0}, "count"),
+        ]:
+            with self.subTest(arguments=arguments):
+                result = self._read_page(output_id, **arguments)
+                self.assertTrue(result["isError"])
+                self.assertIn(field, result["content"][0]["text"])
+
+        page = self._read_page(output_id, offset=total)["structuredContent"]
+        self.assertEqual(page["text"], "")
+        self.assertEqual(page["next_offset"], total)
+        self.assertTrue(page["done"])
+
+    def test_output_read_reports_evicted_and_unknown_ids(self):
+        with mock.patch.object(self.rpc, "OUTPUT_CACHE_MAX_SIZE", 1):
+            evicted = self._cache_large_output()
+            current = self._cache_large_output()
+
+        for output_id in (evicted["output_id"], "unknown"):
+            with self.subTest(output_id=output_id):
+                result = self._read_page(output_id)
+                self.assertTrue(result["isError"])
+                self.assertIn("not found or expired", result["content"][0]["text"])
+        current_page = self._read_page(current["output_id"])["structuredContent"]
+        self.assertEqual(len(current_page["text"]), 4000)
+
+
 class DownloadUrlDerivationOverHttpTests(unittest.TestCase):
     def test_download_url_uses_forwarded_public_base(self):
         srv = _fresh_truncated_server()

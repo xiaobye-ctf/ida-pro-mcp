@@ -1,6 +1,7 @@
 import json
 import os
-from typing import Any, Optional
+from threading import Lock
+from typing import Annotated, Any, Optional, TypedDict
 from .zeromcp import (
     McpRpcRegistry,
     McpServer,
@@ -19,7 +20,12 @@ MCP_SERVER = McpServer("ida-pro-mcp", extensions=MCP_EXTENSIONS)
 
 OUTPUT_LIMIT_MAX_CHARS = 50000
 OUTPUT_CACHE_MAX_SIZE = 100
-_output_cache: dict[str, Any] = {}
+# A character in the ASCII JSON can take up to two characters in
+# structuredContent and four in the nested content text. At 4,000 characters
+# the combined tool response has room for its fields below the output limit.
+OUTPUT_READ_MAX_CHARS = 4000
+_output_cache: dict[str, str] = {}
+_output_cache_lock = Lock()
 _DOWNLOAD_BASE_URL_DEFAULT = "http://127.0.0.1:13337"
 
 
@@ -124,15 +130,22 @@ def _build_download_meta(output_id: str, total_chars: int) -> dict:
     }
 
 
+def _get_cached_output_json(output_id: str) -> str | None:
+    with _output_cache_lock:
+        return _output_cache.get(output_id)
+
+
 def get_cached_output(output_id: str) -> Optional[Any]:
-    return _output_cache.get(output_id)
+    serialized = _get_cached_output_json(output_id)
+    return json.loads(serialized) if serialized is not None else None
 
 
-def _cache_output(output_id: str, data: Any) -> None:
-    if len(_output_cache) >= OUTPUT_CACHE_MAX_SIZE:
-        oldest_key = next(iter(_output_cache))
-        del _output_cache[oldest_key]
-    _output_cache[output_id] = data
+def _cache_output(output_id: str, serialized: str) -> None:
+    with _output_cache_lock:
+        if len(_output_cache) >= OUTPUT_CACHE_MAX_SIZE:
+            oldest_key = next(iter(_output_cache))
+            del _output_cache[oldest_key]
+        _output_cache[output_id] = serialized
 
 
 def _limit_output_response(response: dict) -> dict:
@@ -148,10 +161,12 @@ def _limit_output_response(response: dict) -> dict:
         return response
 
     output_id = _generate_output_id()
-    _cache_output(output_id, structured)
+    _cache_output(output_id, serialized)
 
     preview = _truncate_value(structured)
     download_meta = _build_download_meta(output_id, len(serialized))
+    if "output_read" in MCP_SERVER.tools.methods:
+        download_meta["output_read_available"] = True
 
     content = [{
         "type": "text",
@@ -217,6 +232,48 @@ def ext(group: str):
         return func
 
     return decorator
+
+
+class OutputReadResult(TypedDict):
+    output_id: str
+    text: str
+    offset: int
+    next_offset: int
+    total_chars: int
+    done: bool
+
+
+@tool
+def output_read(
+    output_id: Annotated[str, "Output ID from the truncated tool response"],
+    offset: Annotated[int, "Character offset in the cached JSON (default: 0)"] = 0,
+    count: Annotated[
+        int, "Maximum characters to read (default and cap: 4000)"
+    ] = OUTPUT_READ_MAX_CHARS,
+) -> OutputReadResult:
+    """Read one page of a cached result. Use next_offset for additional text as needed."""
+    if type(offset) is not int or offset < 0:
+        raise McpToolError("offset must be a non-negative integer")
+    if type(count) is not int or count <= 0:
+        raise McpToolError("count must be a positive integer")
+
+    serialized = _get_cached_output_json(output_id)
+    if serialized is None:
+        raise McpToolError("Cached output not found or expired")
+
+    total_chars = len(serialized)
+    if offset > total_chars:
+        raise McpToolError(f"offset must be between 0 and {total_chars}")
+
+    next_offset = min(offset + min(count, OUTPUT_READ_MAX_CHARS), total_chars)
+    return {
+        "output_id": output_id,
+        "text": serialized[offset:next_offset],
+        "offset": offset,
+        "next_offset": next_offset,
+        "total_chars": total_chars,
+        "done": next_offset == total_chars,
+    }
 
 
 __all__ = [

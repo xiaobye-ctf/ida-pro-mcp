@@ -242,6 +242,12 @@ xrefs_to("ImportantExport", database="library")
 
 `database` must be the session ID returned by `idb_open` (or shown in `idb_list`); filenames and paths are not accepted.
 
+When a tool response is truncated, call `output_read(database, output_id, offset=0, count=4000)` through the same MCP endpoint with the original `database` and the returned `output_id`. Each page has up to 4,000 characters. Read only the pages you need. For the complete result, pass `next_offset` as `offset` until `done` is true, concatenate the `text` fields in order, and parse the JSON.
+
+After an upgrade, use updated workers for `output_read`.
+
+`decompile` uses its own line pagination. To read more pseudocode, call it again with the same `database` and `addr`, and use `cursor.next` as `offset`.
+
 ### Management tools
 
 - `idb_open(input_path, mode="prefer_headless", run_auto_analysis=True, build_caches=True, init_hexrays=True, preferred_session_id="")`: Open a binary, warm up subsystems (strings cache, Hex-Rays), and return its session ID. If a worker or GUI for this path is already running on the host, that instance is adopted and `preferred_session_id` is ignored.

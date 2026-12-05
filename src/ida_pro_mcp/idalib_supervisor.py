@@ -390,8 +390,9 @@ class IdalibSupervisor:
 
     def _schema_or_idle_worker(self) -> WorkerSession:
         with self._lock:
+            # An adopted worker can have a different version or tool profile.
             for worker in self.sessions.values():
-                if worker.backend == "worker" and worker.is_alive():
+                if worker.backend == "worker" and worker.owned and worker.is_alive():
                     return worker
             if self._schema_worker is not None and self._schema_worker.is_alive():
                 return self._schema_worker
@@ -1371,6 +1372,29 @@ def _handle_tools_list(request_obj: dict[str, Any]) -> dict[str, Any]:
     return _jsonrpc_result(request_obj.get("id"), {"tools": worker_tools + local_tools})
 
 
+def _replace_download_hint(response: dict) -> None:
+    result = response.get("result", {})
+    meta = (result.get("_meta") or {}).get("ida_mcp") or {}
+    output_id = meta.get("output_id")
+    if not output_id or not meta.get("output_read_available"):
+        return
+
+    download_hint = meta.pop("download_hint", None)
+    meta.pop("download_url", None)
+    hint = (
+        f'Truncated. Call output_read with the same database, output_id="{output_id}", offset=0. '
+        "Read only what you need. For full JSON, follow next_offset until done=true and join text."
+    )
+    meta["read_hint"] = hint
+    content = result.setdefault("content", [])
+    for block in content:
+        if block.get("type") == "text" and block.get("text") == download_hint:
+            block["text"] = hint
+            break
+    else:
+        content.append({"type": "text", "text": hint})
+
+
 def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
     sup = _require_supervisor()
     params = request_obj.get("params") or {}
@@ -1388,14 +1412,17 @@ def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
             _call_tool_result({"error": _DATABASE_REQUIRED_ERROR}, is_error=True),
         )
     try:
-        session = sup.resolve_session(database)
+        if tool_name == "output_read":
+            session = sup.peek_session(database)
+        else:
+            session = sup.resolve_session(database)
     except Exception as e:
         return _jsonrpc_result(request_id, _call_tool_result({"error": str(e)}, is_error=True))
 
     forwarded = copy.deepcopy(request_obj)
     forwarded.setdefault("params", {})["arguments"] = arguments
     try:
-        return sup._worker_rpc(
+        response = sup._worker_rpc(
             session, forwarded, timeout=WORKER_CALL_TIMEOUT_SEC or None
         )
     except socket.timeout:
@@ -1416,6 +1443,9 @@ def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
         )
     except Exception as e:
         return _jsonrpc_result(request_id, _call_tool_result({"error": str(e)}, is_error=True))
+
+    _replace_download_hint(response)
+    return response
 
 
 def _handle_resources_list(request_obj: dict[str, Any]) -> dict[str, Any]:

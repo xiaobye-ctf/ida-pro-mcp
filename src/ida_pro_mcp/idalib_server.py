@@ -58,9 +58,10 @@ class IdalibListResult(TypedDict, total=False):
 
 logger = logging.getLogger(__name__)
 
-IDB_MANAGEMENT_TOOLS = {
+PROFILE_PROTECTED_TOOLS = {
     "idb_open",
     "idb_list",
+    "output_read",
 }
 
 
@@ -213,8 +214,8 @@ def main():
         metavar="PATH",
         help=(
             "Restrict exposed tools to those listed in a profile file "
-            "(one name per line, # for comments). idb_* management tools "
-            "are always kept."
+            "(one name per line, # for comments). Database management and "
+            "output_read are always kept."
         ),
     )
     parser.add_argument(
@@ -300,16 +301,16 @@ def main():
         kept, unknown = apply_profile(
             MCP_SERVER.tools.methods,
             whitelist,
-            protected=IDB_MANAGEMENT_TOOLS,
+            protected=PROFILE_PROTECTED_TOOLS,
         )
         if unknown:
             logger.warning(
                 "Profile references unknown tool(s) (ignored): %s", ", ".join(unknown)
             )
         logger.info(
-            "Profile applied: %d whitelisted + %d management tool(s) active",
+            "Profile applied: %d whitelisted + %d protected tool(s) active",
             len(kept),
-            len(IDB_MANAGEMENT_TOOLS),
+            len(PROFILE_PROTECTED_TOOLS),
         )
 
     from ida_pro_mcp.ida_mcp import trace

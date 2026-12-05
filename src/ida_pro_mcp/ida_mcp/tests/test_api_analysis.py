@@ -155,6 +155,9 @@ def test_decompile_pagination():
     assert page1["total_lines"] == total
     assert page1["truncated"] is True
     assert "next" in page1["cursor"]
+    assert "decompile" in page1["continuation"]
+    assert f'offset={page1["cursor"]["next"]}' in page1["continuation"]
+    assert list(page1).index("continuation") < list(page1).index("code")
     assert page1["code"] == "\n".join(full["code"].split("\n")[:3])
 
     page2 = decompile(fn_addr, max_lines=3, offset=page1["cursor"]["next"])
@@ -162,6 +165,10 @@ def test_decompile_pagination():
     assert page2["line_count"] <= 3
     assert page2["code"] != page1["code"]
     assert page2["code"] == "\n".join(full["code"].split("\n")[3 : 3 + page2["line_count"]])
+
+    last = decompile(fn_addr, offset=total)
+    assert last["cursor"] == {"done": True}
+    assert "continuation" not in last
 
 
 @test(binary="crackme03.elf")

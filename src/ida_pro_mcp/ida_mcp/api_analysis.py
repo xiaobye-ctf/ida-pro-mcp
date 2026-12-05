@@ -63,6 +63,7 @@ class DecompileResult(TypedDict):
     total_lines: NotRequired[int]
     truncated: NotRequired[bool]
     cursor: NotRequired[ResultCursor]
+    continuation: NotRequired[str]
     refs: NotRequired[list[Ref]]
     refs_truncated: NotRequired[bool]
     error: NotRequired[str]
@@ -850,7 +851,7 @@ def decompile(
     ] = 500,
     offset: Annotated[int, "Skip first N pseudocode lines (default: 0)"] = 0,
 ) -> DecompileResult:
-    """Decompile a function. Follow cursor.next for more code; refs appear on the first page."""
+    """Decompile one page. Use offset=cursor.next for more pseudocode. Refs appear on the first page."""
     if max_lines <= 0 or max_lines > 5000:
         max_lines = 5000
     if offset < 0:
@@ -871,13 +872,24 @@ def decompile(
             code, offset, max_lines
         )
 
+        next_offset = offset + line_count
         result: DecompileResult = {
             "addr": addr,
+            "cursor": {"next": next_offset} if more else {"done": True},
+            **(
+                {
+                    "continuation": (
+                        f"For more pseudocode, call decompile with the same arguments and offset={next_offset}. "
+                        "Use a small max_lines."
+                    ),
+                }
+                if more
+                else {}
+            ),
             "code": page,
             "line_count": line_count,
             "total_lines": total_lines,
             "truncated": offset > 0 or more,
-            "cursor": {"next": offset + line_count} if more else {"done": True},
         }
 
         # Refs only on the first page to keep later pages under the RPC size envelope.
@@ -915,7 +927,7 @@ def disasm(
         bool, "Compute total instruction count (default: false)"
     ] = False,
 ) -> DisasmResult:
-    """Disassemble function with offset/max_instructions pagination and optional total count."""
+    """Disassemble machine instructions. For more pseudocode, follow the decompile cursor."""
 
     # Enforce max limit
     if max_instructions <= 0 or max_instructions > 50000:
