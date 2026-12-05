@@ -922,7 +922,7 @@ def disasm(
         bool, "Compute total instruction count (default: false)"
     ] = False,
 ) -> DisasmResult:
-    """Disassemble machine instructions. For more pseudocode, follow the decompile cursor."""
+    """Disassemble function with offset/max_instructions pagination and optional total count."""
 
     # Enforce max limit
     if max_instructions <= 0 or max_instructions > 50000:
