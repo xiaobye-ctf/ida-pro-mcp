@@ -248,9 +248,9 @@ When a forwarded tool response is truncated, its metadata includes `_meta.ida_mc
 
 Each page has `output_id`, `text`, `offset`, `next_offset`, `total_chars`, and `done`. Offsets count characters in the serialized JSON. `count` defaults to 4,000 and larger values are capped at 4,000. Read only what you need. To recover the full JSON, pass `next_offset` as `offset` until `done` is true, then join the `text` fields and parse the result.
 
-Output IDs belong to the producing worker's cache. A read can be retried with the same database, output ID, and offset. Invalid inputs and unavailable output IDs return tool errors. Paged reads expire on cache eviction or database closure. Use updated workers for MCP pagination after an upgrade.
+Output IDs belong to the producing worker's cache. A read can be retried with the same database, output ID, and offset. Invalid inputs and output IDs unavailable in the selected database return tool errors. Paged reads expire on cache eviction or database closure. Use updated workers for MCP pagination after an upgrade.
 
-`decompile` uses its own line pagination. To read more pseudocode, call it again with the same `database` and `addr`, and use `cursor.next` as `offset`.
+`decompile` uses its own line pagination. Keep the same `database` and `addr` and pass `cursor.next` as `offset`. Stop when `cursor.done` is true, even if `truncated` is true. The first page can include `refs` from across the function.
 
 ### Management tools
 
@@ -305,7 +305,7 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 - `imports(offset, count)`: List all imported symbols with module names (paginated).
 - `decompile(addr)`: Decompile function at the given address.
 - `disasm(addr)`: Disassemble function with full details (arguments, stack frame, etc).
-- `xrefs_to(addrs)`: Get all cross-references to address(es).
+- `xrefs_to(addrs)`: Get cross-references to addresses or symbols. `xref_count` counts returned references per target, and `more` indicates additional references.
 - `xrefs_to_field(queries)`: Get cross-references to specific struct field(s).
 - `callees(addrs)`: Get functions called by function(s) at address(es).
 
@@ -321,10 +321,24 @@ The bundled Codex plugin forwards the runtime's `IDA_MCP_*` configuration variab
 
 ## Memory Reading Operations
 
-- `get_bytes(addrs)`: Read raw bytes at address(es).
+- `get_bytes(regions)`: Read raw bytes from one or more regions, each with an `addr` and byte `size`.
 - `get_int(queries)`: Read integer values using ty (i8/u64/i16le/i16be/etc).
 - `get_string(addrs)`: Read null-terminated string(s).
 - `get_global_value(queries)`: Read global variable value(s) by address or name (auto-detects, compile-time values).
+
+### Read a global array
+
+This headless example uses `fixture` as the session ID for `tests/typed_fixture.elf`. Call `entity_query` to find the address and IDA item size of `g_numbers`.
+
+```json
+{"database": "fixture", "queries": {"kind": "globals", "filter": "g_numbers", "fields": ["addr", "size"], "count": 1}}
+```
+
+Pass the `addr` and `size` from `structuredContent.result[0].data[0]` to `get_bytes`. In this fixture the array occupies 16 bytes.
+
+```json
+{"database": "fixture", "regions": {"addr": "0x1069fa0", "size": 16}}
+```
 
 ## Stack Frame Operations
 
