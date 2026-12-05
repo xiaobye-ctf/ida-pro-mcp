@@ -390,9 +390,8 @@ class IdalibSupervisor:
 
     def _schema_or_idle_worker(self) -> WorkerSession:
         with self._lock:
-            # An adopted worker can have a different version or tool profile.
             for worker in self.sessions.values():
-                if worker.backend == "worker" and worker.owned and worker.is_alive():
+                if worker.backend == "worker" and worker.is_alive():
                     return worker
             if self._schema_worker is not None and self._schema_worker.is_alive():
                 return self._schema_worker
@@ -1414,6 +1413,8 @@ def _handle_tools_call(request_obj: dict[str, Any]) -> dict[str, Any] | None:
     try:
         if tool_name == "output_read":
             session = sup.peek_session(database)
+            if sup._process_exited(session):
+                raise RuntimeError(f"Cached output expired. Worker for session '{database}' has exited.")
         else:
             session = sup.resolve_session(database)
     except Exception as e:

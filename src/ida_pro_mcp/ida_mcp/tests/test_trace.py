@@ -1,8 +1,10 @@
 # Tests for the IDB tools/call trace middleware.
 
+from unittest.mock import patch
+
 from ..framework import test
 from ..rpc import MCP_SERVER
-from .. import trace
+from .. import rpc, trace
 
 
 def _call_through_registry(name: str, arguments: dict | None = None) -> dict:
@@ -76,6 +78,55 @@ def test_trace_idb_round_trip():
         assert len(records) == 1, f"expected 1 record, got {len(records)}"
         assert records[0]["tool"] == "server_health"
         assert records[0]["arguments"] == {}
+    finally:
+        _teardown_trace()
+
+
+@test()
+def test_trace_idb_output_read_stores_only_paging_metadata():
+    """The cached page is returned to the caller while the trace stores its metadata."""
+    serialized = '{"code": "synthetic result"}'
+    _reset_trace()
+    try:
+        with patch.object(rpc, "_output_cache", {"cached": serialized}):
+            result = _call_through_registry("output_read", {"output_id": "cached"})
+            assert not result["isError"]
+            page = result["structuredContent"]
+            assert page["text"] == serialized
+            records = list(trace.iter_idb_records())
+            assert len(records) == 1
+            assert records[0]["tool"] == "output_read"
+            assert records[0]["structuredContent"] == {
+                "output_id": "cached",
+                "offset": 0,
+                "next_offset": len(serialized),
+                "total_chars": len(serialized),
+                "done": True,
+            }
+    finally:
+        _teardown_trace()
+
+
+@test()
+def test_trace_idb_close_expires_cached_and_in_flight_results():
+    """A database closure expires its cached output, including an in-flight response."""
+    _reset_trace()
+    try:
+        hook = trace._state["idb_hook"]
+        assert hook is not None
+
+        def closing_tool() -> dict:
+            hook.closebase()
+            return {"code": "x" * 60_000}
+
+        with patch.object(rpc, "_output_cache", {"cached": '{"code": "previous"}'}):
+            with patch.dict(MCP_SERVER.tools.methods, {"closing_tool": closing_tool}):
+                result = _call_through_registry("closing_tool")
+            output_id = result["_meta"]["ida_mcp"]["output_id"]
+            for expired in ("cached", output_id):
+                page = _call_through_registry("output_read", {"output_id": expired})
+                assert page["isError"]
+                assert "not found or expired" in page["content"][0]["text"]
     finally:
         _teardown_trace()
 

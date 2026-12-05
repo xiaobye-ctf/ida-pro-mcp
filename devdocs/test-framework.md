@@ -6,7 +6,7 @@ This document provides detailed documentation for the test framework used in ida
 
 The test framework is a custom, lightweight testing solution designed specifically for testing IDA Pro MCP tools. It supports:
 
-- **Inline tests** - Tests defined right after the functions they test in `api_*.py` files
+- **Tool tests** - Tests registered with `@test` in `src/ida_pro_mcp/ida_mcp/tests/`
 - **IDA console runner** - Run tests interactively inside IDA Pro
 - **Standalone runner** - Run tests headlessly using idalib
 - **Code coverage** - Measure code coverage of API implementations
@@ -78,7 +78,7 @@ def test_broken():
 
 ### Test Placement
 
-Tests should be placed **immediately after** the function they test:
+Put new IDA tool tests in the matching module under `src/ida_pro_mcp/ida_mcp/tests/`. For example, decompile cases belong in `test_api_analysis.py`. The framework also supports inline tests:
 
 ```python
 @tool
@@ -252,25 +252,34 @@ run_tests(verbose=False)
 
 ```bash
 # Basic usage
-ida-mcp-test tests/crackme03.elf
+uv run ida-mcp-test tests/crackme03.elf
 
 # Filter by category
-ida-mcp-test tests/crackme03.elf --category api_core
+uv run ida-mcp-test tests/crackme03.elf --category api_core
 
 # Filter by pattern
-ida-mcp-test tests/crackme03.elf --pattern "*meta*"
+uv run ida-mcp-test tests/crackme03.elf --pattern "*meta*"
 
 # List available tests
-ida-mcp-test tests/crackme03.elf --list
+uv run ida-mcp-test tests/crackme03.elf --list
 
 # Stop on first failure
-ida-mcp-test tests/crackme03.elf --stop-on-failure
+uv run ida-mcp-test tests/crackme03.elf --stop-on-failure
+```
 
-# With code coverage
-ida-mcp-test tests/crackme03.elf --coverage
+### MCP Transport Tests
 
-# HTML coverage report
-ida-mcp-test tests/crackme03.elf --coverage --coverage-report html
+The IDA runner covers both maintained fixtures in CI.
+
+```sh
+uv run ida-mcp-test tests/crackme03.elf -q
+uv run ida-mcp-test tests/typed_fixture.elf -q
+```
+
+The repository also has pytest tests for the MCP envelope and supervisor routing. Use the existing `McpHttpTestServer` helper for wire responses and the supervisor fixtures for routing. The truncation tests use synthetic data to check page size and JSON reconstruction.
+
+```sh
+uv run pytest -q tests/test_mcp_spec_truncation.py tests/test_idalib_supervisor.py
 ```
 
 ## Code Coverage
@@ -470,36 +479,26 @@ for r in results.results:
 
 ### Step-by-Step
 
-1. **Identify the function to test** in the appropriate `api_*.py` file
+1. **Identify the function to test** in the appropriate `api_*.py` file.
 
-2. **Add imports** at the top of the file:
+2. **Import the tool and framework helpers** in the matching test module.
    ```python
-   from .tests import (
-       test,
-       assert_has_keys,
-       assert_valid_address,
-       # ... other helpers you need
-   )
+   from ..api_core import server_health
+   from ..framework import test, assert_has_keys
    ```
 
-3. **Write the test** immediately after the function:
+3. **Register the test** with `@test`.
    ```python
-   @tool
-   @idasync
-   def my_function(...):
-       ...
-
-
    @test()
-   def test_my_function():
-       """Description of what the test verifies"""
-       result = my_function(...)
-       assert_has_keys(result, "key1", "key2")
+   def test_server_health():
+       """The readiness probe includes the current database state."""
+       result = server_health()
+       assert_has_keys(result, "status", "uptime_sec", "module", "imagebase")
    ```
 
-4. **Run the test**:
+4. **Run the test** on a maintained fixture.
    ```bash
-   ida-mcp-test tests/crackme03.elf --pattern "test_my_function"
+   uv run ida-mcp-test tests/crackme03.elf --pattern "test_server_health"
    ```
 
 ### Best Practices

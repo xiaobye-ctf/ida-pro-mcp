@@ -41,13 +41,7 @@ def _fresh_truncated_server() -> McpServer:
     """McpServer with the production truncation middleware (rpc.py) applied."""
     rpc = load_ida_rpc_module()
     srv = rpc.McpServer("truncation-test")
-    original = srv.registry.methods["tools/call"]
-
-    def patched(name, arguments=None, _meta=None):
-        response = original(name, arguments, _meta)
-        return rpc._limit_output_response(response)
-
-    srv.registry.methods["tools/call"] = patched
+    rpc._install_tools_call_patch(srv)
     return srv
 
 

@@ -140,15 +140,26 @@ def get_cached_output(output_id: str) -> Optional[Any]:
     return json.loads(serialized) if serialized is not None else None
 
 
-def _cache_output(output_id: str, serialized: str) -> None:
+def invalidate_output_cache() -> None:
+    """Expire cached results when the current database closes."""
+    global _output_cache
     with _output_cache_lock:
-        if len(_output_cache) >= OUTPUT_CACHE_MAX_SIZE:
-            oldest_key = next(iter(_output_cache))
-            del _output_cache[oldest_key]
-        _output_cache[output_id] = serialized
+        _output_cache.clear()
+        _output_cache = {}
 
 
-def _limit_output_response(response: dict) -> dict:
+def _cache_output(cache: dict[str, str], output_id: str, serialized: str) -> None:
+    with _output_cache_lock:
+        # A result can finish after the database that produced it closes.
+        if cache is not _output_cache:
+            return
+        if len(cache) >= OUTPUT_CACHE_MAX_SIZE:
+            oldest_key = next(iter(cache))
+            del cache[oldest_key]
+        cache[output_id] = serialized
+
+
+def _limit_output_response(server: McpServer, cache: dict[str, str], response: dict) -> dict:
     if response.get("isError"):
         return response
 
@@ -161,11 +172,11 @@ def _limit_output_response(response: dict) -> dict:
         return response
 
     output_id = _generate_output_id()
-    _cache_output(output_id, serialized)
+    _cache_output(cache, output_id, serialized)
 
     preview = _truncate_value(structured)
     download_meta = _build_download_meta(output_id, len(serialized))
-    if "output_read" in MCP_SERVER.tools.methods:
+    if "output_read" in server.tools.methods:
         download_meta["output_read_available"] = True
 
     content = [{
@@ -184,20 +195,21 @@ def _limit_output_response(response: dict) -> dict:
     }
 
 
-def _install_tools_call_patch() -> None:
-    original = MCP_SERVER.registry.methods["tools/call"]
+def _install_tools_call_patch(server: McpServer) -> None:
+    original = server.registry.methods["tools/call"]
 
     def patched(
         name: str, arguments: Optional[dict] = None, _meta: Optional[dict] = None
     ) -> dict:
+        cache = _output_cache
         response = original(name, arguments, _meta)
-        return _limit_output_response(response)
+        return _limit_output_response(server, cache, response)
 
-    MCP_SERVER.registry.methods["tools/call"] = patched
+    server.registry.methods["tools/call"] = patched
 
 
 # Install the output limiting patch
-_install_tools_call_patch()
+_install_tools_call_patch(MCP_SERVER)
 
 
 # ============================================================================

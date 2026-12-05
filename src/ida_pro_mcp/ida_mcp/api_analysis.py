@@ -873,19 +873,14 @@ def decompile(
         )
 
         next_offset = offset + line_count
+        continuation = (
+            f"For more pseudocode, call decompile with the same arguments and offset={next_offset}. "
+            "Use a small max_lines."
+        )
         result: DecompileResult = {
             "addr": addr,
             "cursor": {"next": next_offset} if more else {"done": True},
-            **(
-                {
-                    "continuation": (
-                        f"For more pseudocode, call decompile with the same arguments and offset={next_offset}. "
-                        "Use a small max_lines."
-                    ),
-                }
-                if more
-                else {}
-            ),
+            **({"continuation": continuation} if more else {}),
             "code": page,
             "line_count": line_count,
             "total_lines": total_lines,

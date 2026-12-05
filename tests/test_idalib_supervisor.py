@@ -371,8 +371,9 @@ def test_truncated_worker_result_advertises_available_recovery(
 
 def test_output_read_schema_is_available_with_an_adopted_legacy_worker(monkeypatch):
     sup = _FakeSupervisor()
-    legacy = sup._spawn_worker()
-    legacy.owned = False
+    legacy = supmod.WorkerSession(
+        session_id="legacy", input_path="legacy.i64", filename="legacy.i64", owned=False
+    )
     sup.sessions["legacy"] = legacy
 
     def worker_rpc(worker, payload, *, timeout=None):
@@ -394,6 +395,69 @@ def test_output_read_schema_is_available_with_an_adopted_legacy_worker(monkeypat
     tools = sup.worker_tools()
     assert [tool["name"] for tool in tools] == ["output_read"]
     assert set(tools[0]["inputSchema"]["required"]) == {"database", "output_id"}
+
+
+def _read_supervised_output(database, output_id, offset=0):
+    response = supmod._handle_tools_call(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "output_read",
+                "arguments": {
+                    "database": database,
+                    "output_id": output_id,
+                    "offset": offset,
+                },
+            },
+        }
+    )
+    return response["result"]
+
+
+def test_output_read_keeps_worker_caches_separate(monkeypatch):
+    sup = _FakeSupervisor()
+    monkeypatch.setattr(supmod, "supervisor", sup)
+    for database in ("first", "second"):
+        sup.sessions[database] = supmod.WorkerSession(
+            session_id=database,
+            input_path=f"{database}.i64",
+            filename=f"{database}.i64",
+            process=_FakeProcess(),
+        )
+
+    def worker_rpc(worker, payload, *, timeout=None):
+        assert payload["params"]["name"] == "output_read"
+        args = payload["params"]["arguments"]
+        assert "database" not in args
+        if args["output_id"] == f"{worker.session_id}-output":
+            page = {"text": worker.session_id[args["offset"]:]}
+            result = supmod._call_tool_result(page)
+        else:
+            result = supmod._call_tool_result(
+                {"error": "Cached output not found or expired"}, is_error=True
+            )
+        return supmod._jsonrpc_result(payload["id"], result)
+
+    monkeypatch.setattr(sup, "_worker_rpc", worker_rpc)
+    assert _read_supervised_output("first", "first-output")["structuredContent"]["text"] == "first"
+    assert _read_supervised_output("second", "first-output")["isError"]
+    assert _read_supervised_output("second", "second-output", 1)["structuredContent"]["text"] == "econd"
+    assert _read_supervised_output("first", "first-output", 1)["structuredContent"]["text"] == "irst"
+
+
+def test_output_read_rejects_an_exited_worker(monkeypatch):
+    sup = _FakeSupervisor()
+    monkeypatch.setattr(supmod, "supervisor", sup)
+    sup.sessions["closed"] = supmod.WorkerSession(
+        session_id="closed", input_path="closed.i64", filename="closed.i64",
+        process=_DeadProcess(),
+    )
+    result = _read_supervised_output("closed", "cached")
+    assert result["isError"]
+    assert "expired" in result["content"][0]["text"]
+    assert not sup.forwarded
 
 
 def test_handle_tools_call_errors_when_database_missing():
